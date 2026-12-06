@@ -1,0 +1,1214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VISHVAS - Secure Blockchain Voting System</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    
+    <!-- Load Ethers.js for Web3 interaction (MUST BE PRESENT) -->
+    <script src="https://cdn.jsdelivr.net/npm/ethers@5.7.0/dist/ethers.umd.min.js"></script>
+    
+    <style>
+        /* Custom styles for aesthetic */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d1117; /* Dark background */
+        }
+        .card {
+            background-color: #161b22; /* Slightly lighter dark card background */
+            border: 1px solid #30363d;
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.5);
+        }
+        .biometric-scanner {
+            width: 150px;
+            height: 150px;
+            border-radius: 50%;
+            background: radial-gradient(circle, #0e7490 10%, #161b22 90%);
+            animation: pulse-scan 2s infinite ease-in-out;
+            cursor: pointer;
+        }
+        /* Pulse animation for the simulated scanner */
+        @keyframes pulse-scan {
+            0% { box-shadow: 0 0 0 0 rgba(14, 116, 144, 0.7); }
+            70% { box-shadow: 0 0 0 20px rgba(14, 116, 144, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(14, 116, 144, 0); }
+        }
+        .scanner-active {
+            animation: none;
+            background: radial-gradient(circle, #10b981 10%, #161b22 90%); /* Green on active */
+            box-shadow: 0 0 20px rgba(16, 185, 129, 0.9);
+        }
+    </style>
+
+    <!-- Global Variables for Access by Both Module and Script Scope -->
+    <script>
+        // NOTE: hardcodedVoterAddress is now only used for the initial Manual Bypass field.
+        window.hardcodedVoterAddress = '0xD5bDCAda5D0f1AC93c62DCb84499873f6483643F'; 
+        
+        // --- UPDATED VOTER LIST ---
+        window.mockVoters = {
+            'krishna12': '1111', 
+            'varshitha67': '6666',
+            'manju23': '2222', 'samruddhi34': '3333',
+            'saad45': '4444', 'harini67': '5555', 
+            'chitesh87': '7777', 'dnayan': '8888', 'yasmeeen98': '9999',
+            'narain81': '1234', 'abdul72': '1324', 'arthi83': '1335',
+            'bhumika16': '2665', 'santhos62': '2775', 'vandhana69': '6961',
+        };
+
+        // Hardware Mapping: Exact UIDs from your RC522 Reader
+        window.rfidToVoter = {
+            '346453C7': 'krishna12', // Card 1: krishna12 (PIN: 1111)
+            'C0F8675F': 'manju23',   // Card 2: manju23   (PIN: 2222)
+            '914B3906': 'dnayan',    // Card 3: dnayan    (PIN: 8888)
+        };
+        
+        // Admin Credential
+        window.adminUser = { id: 'admin_master', pin: '0000' };
+
+        window.candidates = [
+            { id: 'candidateA', name: 'Alok Sharma', party: 'Green Future Party', logo: '🌳' },
+            { id: 'candidateB', name: 'Bhumi Patel', party: 'Unity Alliance', logo: '🤝' },
+            { id: 'candidateC', name: 'Chirag Singh', party: 'Digital Revolution', logo: '💻' },
+            { id: 'candidateD', name: 'Deepa Verma', party: 'People’s Front', logo: '✊' },
+        ];
+    </script>
+    
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, collection, query, onSnapshot, runTransaction, getDocs, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Set Firebase Log Level to Debug for development visibility
+        setLogLevel('Debug');
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app, db, auth, currentUserId = null;
+        
+        // --- Web3 Globals ---
+        window.ethereumAddress = null; // The connected MetaMask address (for signing proof)
+        window.provider = null;
+        window.signer = null;
+
+        // Initialize Firebase and Authentication
+        window.initFirebase = async () => {
+            if (!firebaseConfig) {
+                console.error("Firebase configuration is missing.");
+                // Fallback to MOCK mode if configuration is missing
+                const authEl = document.getElementById('auth-status');
+                if (authEl) authEl.textContent = 'Firebase MOCK: Offline';
+                window.startApp('MOCK_USER_123');
+                return;
+            }
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Sign in with custom token or anonymously
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    currentUserId = user ? user.uid : crypto.randomUUID();
+                    window.currentUserId = currentUserId;
+                    console.log("User authenticated. UID:", currentUserId);
+                    window.db = db;
+                    window.startApp(currentUserId);
+                });
+
+            } catch (error) {
+                console.error("Firebase initialization or authentication failed:", error);
+                const container = document.getElementById('app-container');
+                if (container) {
+                    container.innerHTML = `<div class="text-red-500 p-8">Authentication Error: ${error.message}</div>`;
+                }
+            }
+        };
+
+        // --- MetaMask/Web3 Functions ---
+        window.connectMetaMask = async () => {
+            if (typeof window.ethereum === 'undefined') {
+                showMessage("MetaMask is not installed. Use 'Manual Address' option instead.", 'error');
+                return false;
+            }
+
+            try {
+                // Request account access
+                const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+                window.ethereumAddress = accounts[0];
+
+                // Initialize provider and signer using Ethers.js
+                window.provider = new ethers.providers.Web3Provider(window.ethereum);
+                window.signer = window.provider.getSigner();
+                
+                // Update UI to show connected address
+                const mmStatus = document.getElementById('metamask-status-display');
+                if (mmStatus) {
+                    mmStatus.classList.remove('text-red-400');
+                    mmStatus.classList.add('text-green-400');
+                    mmStatus.textContent = `MetaMask: ${window.ethereumAddress.substring(0, 6)}...${window.ethereumAddress.slice(-4)} (Connected)`;
+                }
+                const manGroup = document.getElementById('manual-address-group');
+                if (manGroup) manGroup.style.display = 'none';
+                showMessage("MetaMask connected successfully! Ready to sign proof-of-vote.", 'success');
+                return true;
+
+            } catch (error) {
+                console.error("MetaMask connection failed:", error);
+                showMessage("MetaMask connection failed. Please ensure you are logged in and approve the request.", 'error');
+                return false;
+            }
+        };
+
+        // Function to handle manual address input (Fallback)
+        window.connectManualAddress = () => {
+            const manualAddress = document.getElementById('manual-address-input').value.trim();
+            if (!manualAddress || !manualAddress.match(/^0x[a-fA-F0-9]{40}$/)) {
+                showMessage("Invalid Ethereum address format.", 'error');
+                return;
+            }
+
+            // Set global variables with the manually provided address
+            window.ethereumAddress = manualAddress;
+            window.signer = null; 
+            
+            const mmStatus = document.getElementById('metamask-status-display');
+            if (mmStatus) {
+                mmStatus.classList.remove('text-red-400', 'cursor-pointer');
+                mmStatus.classList.add('text-yellow-400');
+                mmStatus.textContent = `Manual Address: ${window.ethereumAddress.substring(0, 6)}...${window.ethereumAddress.slice(-4)} (Bypass)`;
+            }
+            const manGroup = document.getElementById('manual-address-group');
+            if (manGroup) manGroup.style.display = 'none';
+            
+            showMessage("Manual address set. Proceed to vote, but you MUST approve the signature pop-up in your extension.", 'warning');
+        };
+
+        window.toggleManualInput = () => {
+            const group = document.getElementById('manual-address-group');
+            if (group) group.style.display = group.style.display === 'flex' ? 'none' : 'flex';
+        };
+        
+        // --- Firestore Paths and Functions (with MOCK Data) ---
+        const MOCK_VOTE_HISTORY = new Set();
+        let MOCK_RESULTS = window.candidates.reduce((acc, c) => ({ ...acc, [c.id]: 0 }), {});
+        let MOCK_PREVIOUS_RESULTS = []; 
+        let MOCK_ELECTION_STATUS = { isOpen: true }; // Default open
+
+        const getPublicCollectionRef = (collectionName) => collection(db, 'artifacts', appId, 'public/data', collectionName);
+        const getPreviousResultsCollectionRef = () => collection(db, 'artifacts', appId, 'public/data', 'previousResults');
+        const getElectionStatusDocRef = () => doc(db, 'artifacts', appId, 'public/data', 'electionStatus', 'current');
+
+        const getVoterRecordDocRef = (voterId) => doc(db, 'artifacts', appId, 'users', window.currentUserId, 'voterHistory', voterId);
+
+        window.checkIfVoterHasVoted = async (voterId) => {
+            if (!window.db) { return MOCK_VOTE_HISTORY.has(voterId); }
+            const voterRecordRef = getVoterRecordDocRef(voterId);
+            try {
+                const voterRecordSnap = await getDoc(voterRecordRef);
+                return voterRecordSnap.exists();
+            } catch (error) {
+                console.error("Error checking vote status:", error);
+                return MOCK_VOTE_HISTORY.has(voterId); 
+            }
+        };
+
+        window.registerVote = async (candidateId, voterId) => {
+            let signature = "MANUAL_ADDRESS_NO_SIGNATURE";
+            let transactionMessage = "Vote recorded successfully to secure ledger.";
+
+            // Ensure MetaMask address is set before attempting signature
+            const walletAddress = window.ethereumAddress || "N/A";
+
+            try {
+                // 1. BLOCKCHAIN STEP SIMULATION: Sign a message to prove the user is casting a vote
+                if (typeof window.ethereum !== 'undefined' && walletAddress !== "N/A") {
+                    const tempProvider = new ethers.providers.Web3Provider(window.ethereum);
+                    const tempSigner = tempProvider.getSigner();
+                    
+                    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+                    
+                    if (accounts.length > 0) {
+                        const message = `Voter: ${voterId}, Candidate: ${candidateId}, Timestamp: ${new Date().toISOString()}`;
+                        signature = await tempSigner.signMessage(message);
+                        transactionMessage = "Vote successfully signed and recorded.";
+                    } else {
+                        transactionMessage = "Vote recorded. Signature skipped as MetaMask account is not approved.";
+                    }
+                } else {
+                    transactionMessage = "Vote recorded to secure ledger (No MetaMask extension/connection found).";
+                }
+                
+                // --- MOCK MODE EXECUTION ---
+                if (!window.db) {
+                    if (MOCK_VOTE_HISTORY.has(voterId)) {
+                        throw new Error("You have already cast your vote. One person, one vote assurance met. (MOCK)");
+                    }
+                    MOCK_VOTE_HISTORY.add(voterId);
+                    MOCK_RESULTS[candidateId] = (MOCK_RESULTS[candidateId] || 0) + 1;
+                    window.updateDashboardResults(MOCK_RESULTS);
+                    return { success: true, message: transactionMessage };
+                }
+                // --- END MOCK MODE ---
+
+                // --- FIRESTORE TRANSACTION ---
+                const resultsRef = doc(getPublicCollectionRef('results'), candidateId);
+                const voterRecordRef = getVoterRecordDocRef(voterId);
+
+                await runTransaction(db, async (transaction) => {
+                    const voterRecordSnap = await transaction.get(voterRecordRef);
+                    if (voterRecordSnap.exists()) {
+                        throw new Error(`The Voter ID '${voterId}' has already cast a vote. One person, one vote assurance met.`);
+                    }
+
+                    const resultsSnap = await transaction.get(resultsRef);
+                    const currentVotes = resultsSnap.exists() ? resultsSnap.data().votes : 0;
+                    const newVoteCount = currentVotes + 1;
+
+                    transaction.set(resultsRef, { candidateId, votes: newVoteCount, timestamp: new Date().toISOString() }, { merge: true });
+
+                    transaction.set(voterRecordRef, {
+                        votedFor: candidateId,
+                        userId: window.currentUserId,
+                        voterId: voterId,
+                        signerAddress: walletAddress,
+                        transactionSignature: signature,
+                        timestamp: new Date().toISOString()
+                    });
+                });
+
+                return { success: true, message: transactionMessage };
+
+            } catch (e) {
+                console.error("Transaction failed:", e.message);
+                if (e.code === 4001) { return { success: false, message: "Transaction rejected by user in MetaMask." }; }
+                return { success: false, message: e.message || "Vote registration failed due to a system error." };
+            }
+        };
+
+        window.fetchCurrentResults = async () => {
+            if (!window.db) { return MOCK_RESULTS; }
+            try {
+                const q = query(getPublicCollectionRef('results'));
+                const querySnapshot = await getDocs(q);
+                const results = {};
+                querySnapshot.forEach((doc) => { results[doc.id] = doc.data().votes; });
+                window.voteResults = results;
+                return results;
+            } catch (error) {
+                console.error("Error fetching current results:", error);
+                return window.voteResults;
+            }
+        };
+
+        window.listenForResults = (callback) => {
+            if (!window.db) { 
+                callback(MOCK_RESULTS);
+                return () => console.log("Mock results listener unsubscribed.");
+            }
+            const q = query(getPublicCollectionRef('results'));
+            const unsubscribe = onSnapshot(q, (querySnapshot) => {
+                const results = {};
+                querySnapshot.forEach((doc) => { results[doc.id] = doc.data().votes; });
+                callback(results);
+            }, (error) => { console.error("Error listening to results:", error); });
+            return unsubscribe;
+        };
+
+        window.listenForElectionStatus = (callback) => {
+            if (!window.db) { 
+                callback(MOCK_ELECTION_STATUS);
+                return () => console.log("Mock status listener unsubscribed.");
+            }
+            const docRef = getElectionStatusDocRef();
+            setDoc(docRef, { isOpen: true, lastModified: new Date().toISOString() }, { merge: true }).catch(console.error);
+            
+            const unsubscribe = onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    callback(docSnap.data());
+                }
+            }, (error) => { console.error("Error listening to election status:", error); });
+            return unsubscribe;
+        };
+
+        window.loadPreviousResults = async () => {
+            if (!window.db) { return MOCK_PREVIOUS_RESULTS; }
+            try {
+                const q = query(getPreviousResultsCollectionRef());
+                const snapshot = await getDocs(q);
+                const history = [];
+                snapshot.forEach(doc => { history.push(doc.data()); });
+                history.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+                return history;
+            } catch (error) {
+                console.error("Error loading previous election results:", error);
+                return [];
+            }
+        };
+
+        window.toggleElectionStatus = async (isOpen) => {
+             if (!window.db) { 
+                MOCK_ELECTION_STATUS.isOpen = isOpen;
+                if (!isOpen) {
+                    window.sendHardwareCommand('CMD:FORCE_WRITE');
+                } else {
+                    window.sendHardwareCommand('CMD:NORMAL_READ');
+                }
+                showMessage(`MOCK Election set to: ${isOpen ? 'OPEN' : 'CLOSED'}`, 'success');
+                return;
+             }
+             
+             try {
+                const statusRef = getElectionStatusDocRef();
+                await setDoc(statusRef, { 
+                    isOpen: isOpen, 
+                    lastModified: new Date().toISOString() 
+                }, { merge: true });
+
+                if (!isOpen) {
+                    window.sendHardwareCommand('CMD:FORCE_WRITE');
+                } else {
+                    window.sendHardwareCommand('CMD:NORMAL_READ');
+                }
+
+                showMessage(`Election status successfully set to ${isOpen ? 'OPEN' : 'CLOSED'}.`, 'success');
+             } catch (error) {
+                showMessage(`Failed to update status: ${error.message}`, 'error');
+                console.error("Failed to toggle election status:", error);
+             }
+        };
+        
+        window.archiveAndStartNewElection = async () => {
+            showMessage("Initiating Archive and New Election Process. This cannot be undone!", 'warning');
+            window.sendHardwareCommand('CMD:FORCE_WRITE');
+            
+            // --- MOCK Reset Logic ---
+            if (!window.db) {
+                const currentTotalVotesMock = Object.values(MOCK_RESULTS).reduce((sum, votes) => sum + votes, 0);
+                if (currentTotalVotesMock > 0) {
+                     MOCK_PREVIOUS_RESULTS.unshift({
+                        timestamp: new Date().toISOString(),
+                        totalVotes: currentTotalVotesMock,
+                        candidates: window.candidates.map(c => ({
+                            id: c.id,
+                            name: c.name,
+                            votes: MOCK_RESULTS[c.id] || 0
+                        }))
+                    });
+                }
+                
+                MOCK_VOTE_HISTORY.clear();
+                MOCK_RESULTS = window.candidates.reduce((acc, c) => ({ ...acc, [c.id]: 0 }), {});
+                window.updateDashboardResults(MOCK_RESULTS);
+                MOCK_ELECTION_STATUS = { isOpen: true };
+
+                showMessage("MOCK Archive and New Election Complete! All votes archived, ledger wiped. New election is **OPEN**.", 'success');
+                changeState('login');
+                return;
+            }
+            // --- End MOCK Reset Logic ---
+
+            try {
+                const currentResultsSnapshot = await getDocs(query(getPublicCollectionRef('results')));
+                const currentResults = {};
+                let currentTotalVotes = 0;
+                currentResultsSnapshot.forEach((doc) => {
+                    const data = doc.data();
+                    currentResults[data.candidateId] = data.votes;
+                    currentTotalVotes += data.votes;
+                });
+
+                if (currentTotalVotes > 0) {
+                    const historyDocRef = doc(getPreviousResultsCollectionRef(), new Date().toISOString());
+                    await setDoc(historyDocRef, {
+                        timestamp: new Date().toISOString(),
+                        totalVotes: currentTotalVotes,
+                        candidates: window.candidates.map(c => ({
+                            id: c.id,
+                            name: c.name,
+                            votes: currentResults[c.id] || 0
+                        }))
+                    });
+                }
+
+                const voterHistoryPath = `artifacts/${appId}/users/${currentUserId}/voterHistory`;
+                const voterHistorySnap = await getDocs(collection(db, voterHistoryPath));
+                const deleteVoterPromises = voterHistorySnap.docs.map(docSnapshot => 
+                    deleteDoc(doc(db, voterHistoryPath, docSnapshot.id))
+                );
+                await Promise.all(deleteVoterPromises);
+
+                const resultsPath = `artifacts/${appId}/public/data/results`;
+                const resetPromises = window.candidates.map(c => 
+                    setDoc(doc(db, resultsPath, c.id), { candidateId: c.id, votes: 0, timestamp: new Date().toISOString() }, { merge: true })
+                );
+                await Promise.all(resetPromises);
+                
+                const statusRef = getElectionStatusDocRef();
+                await setDoc(statusRef, { 
+                    isOpen: true, 
+                    lastModified: new Date().toISOString() 
+                }, { merge: true });
+
+                showMessage("Election Archive and New Election Complete! All votes archived, ledger wiped. New election is **OPEN**.", 'success');
+                changeState('adminPanel'); 
+                
+            } catch (error) {
+                console.error("Archive and New Election Failed:", error);
+                showMessage(`Archive Failed: ${error.message}. Check console for details.`, 'error');
+            }
+        };
+
+        window.onload = window.initFirebase;
+    </script>
+</head>
+<body class="text-white min-h-screen p-4 sm:p-8">
+
+    <div class="max-w-4xl mx-auto">
+        <header class="text-center mb-8">
+            <h1 class="text-4xl font-bold text-teal-400">VISHVAS</h1>
+            <p class="text-lg text-gray-400 mt-2">Secure Blockchain-Based Voting System</p>
+            <div id="user-info" class="mt-2 text-sm text-gray-500 flex justify-center flex-wrap gap-x-4 items-center">
+                <span id="user-id-display">Connecting...</span> | 
+                <span id="auth-status">Authenticating...</span> |
+                <span id="rfid-status-display" class="text-yellow-400 font-semibold">RFID: Disconnected</span>
+                <button id="serial-connect-btn" onclick="toggleDirectSerialConnection()" class="p-1 px-2.5 text-xs bg-teal-600 hover:bg-teal-500 text-white font-medium rounded-md transition duration-150 shadow">
+                    🔌 Connect Serial (USB)
+                </button> |
+                <span id="metamask-status-display" class="text-red-400 cursor-pointer" onclick="connectMetaMask()">MetaMask: Disconnected (Click to Connect)</span>
+                <button onclick="toggleManualInput()" class="ml-2 p-1 text-xs bg-yellow-600 hover:bg-yellow-500 text-white font-medium rounded-md transition duration-150">
+                    Use Manual Address
+                </button>
+            </div>
+
+            <!-- Hardware Quick-Tap Bar for testing inside sandboxed iframes -->
+            <div class="mt-3 flex flex-wrap justify-center items-center gap-2 text-xs">
+                <span class="text-gray-400 font-semibold">⚡ Quick Card Tap:</span>
+                <button onclick="simulateHardwareTap('346453C7')" class="px-2.5 py-1 bg-gray-800 hover:bg-teal-700 text-teal-300 border border-teal-600/50 rounded-md transition duration-150 shadow">
+                    💳 Card 1 (krishna12)
+                </button>
+                <button onclick="simulateHardwareTap('C0F8675F')" class="px-2.5 py-1 bg-gray-800 hover:bg-teal-700 text-teal-300 border border-teal-600/50 rounded-md transition duration-150 shadow">
+                    💳 Card 2 (manju23)
+                </button>
+                <button onclick="simulateHardwareTap('914B3906')" class="px-2.5 py-1 bg-gray-800 hover:bg-teal-700 text-teal-300 border border-teal-600/50 rounded-md transition duration-150 shadow">
+                    💳 Card 3 (dnayan)
+                </button>
+            </div>
+
+            <div class="mt-4 flex flex-wrap justify-center gap-2">
+                <!-- Manual Address Input Group (Hidden by Default) -->
+                <div id="manual-address-group" class="mt-4 flex flex-col sm:flex-row items-center justify-center gap-2" style="display: none;">
+                    <input type="text" id="manual-address-input" 
+                            value="0xD5bDCAda5D0f1AC93c62DCb84499873f6483643F" 
+                            placeholder="Paste your Ethereum address (0x...)" 
+                            class="p-2 w-full sm:w-80 rounded-lg bg-gray-700 border border-gray-600 text-white text-sm">
+                    <button onclick="connectManualAddress()" class="p-2 bg-green-600 hover:bg-green-500 text-white font-semibold rounded-lg text-sm">
+                        Set Address
+                    </button>
+                </div>
+            
+                <!-- Navigation Buttons -->
+                <button onclick="changeState('dashboard');" class="p-2 px-4 bg-purple-600 hover:bg-purple-500 text-white font-semibold rounded-lg transition duration-150 shadow-md text-sm">
+                    View Live Results Dashboard
+                </button>
+                <!-- Admin Button -->
+                <button onclick="changeState('adminLogin');" class="p-2 px-4 bg-red-800 hover:bg-red-700 text-white font-semibold rounded-lg transition duration-150 shadow-md text-sm">
+                    Admin
+                </button>
+            </div>
+        </header>
+
+        <div id="app-container" class="card p-6 sm:p-10 rounded-xl">
+            <div class="text-center text-teal-400">Loading application stage...</div>
+        </div>
+
+        <div id="message-box" class="fixed top-0 left-1/2 -translate-x-1/2 mt-4 p-3 rounded-lg text-center shadow-lg transition-opacity duration-300 opacity-0 pointer-events-none z-50"></div>
+
+        <!-- Iframe Permissions Policy Guidance Modal -->
+        <div id="iframe-policy-modal" class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50 hidden">
+            <div class="card p-6 max-w-lg w-full rounded-2xl border border-yellow-500/40 text-left shadow-2xl">
+                <h3 class="text-xl font-bold text-yellow-400 mb-3 flex items-center gap-2">
+                    <span>⚠️</span> USB Serial in Embedded Preview
+                </h3>
+                <p class="text-sm text-gray-300 mb-3">
+                    Your browser disallows direct USB Serial connections inside an embedded <code>&lt;iframe&gt;</code> sandbox due to the web security Permissions Policy.
+                </p>
+                <div class="bg-gray-800/90 p-3 rounded-lg text-xs space-y-2 text-gray-300 mb-4 border border-gray-700">
+                    <p><strong>To connect your physical Arduino Uno:</strong></p>
+                    <p>1. <strong>Run the WebSocket Bridge:</strong> Execute <code>node bridge.js</code> in your terminal. The website automatically auto-connects to <code>ws://localhost:8080</code> without any permissions policy blocks.</p>
+                    <p>2. <strong>Run Directly on Localhost:</strong> Run <code>python -m http.server 8000</code> and open <code>http://localhost:8000</code> directly in Chrome/Edge (outside of the iframe).</p>
+                    <p>3. <strong>Use Quick Card Tap:</strong> Use the <strong>Quick Card Tap</strong> buttons in the header to simulate physical taps right now inside this preview.</p>
+                </div>
+                <div class="text-right">
+                    <button onclick="document.getElementById('iframe-policy-modal').classList.add('hidden')" class="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold rounded-lg shadow">
+                        Got it, continue
+                    </button>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Application State, Web Serial Hardware API, and UI Logic -->
+    <script>
+        let currentState = 'login';
+        let verifiedVoterId = null;
+        
+        let resultsUnsubscribe = null;
+        let statusUnsubscribe = null;
+        let voteResults = window.candidates.reduce((acc, c) => ({ ...acc, [c.id]: 0 }), {});
+        let electionStatus = { isOpen: true };
+
+        // =========================================================================
+        // DIRECT WEB SERIAL API & WEBSOCKET BRIDGE
+        // =========================================================================
+        let serialPort = null;
+        let serialReader = null;
+        let isReadingSerial = false;
+        let bridgeSocket = null;
+
+        async function toggleDirectSerialConnection() {
+            if (!("serial" in navigator)) {
+                showMessage("Web Serial API is not supported in this browser. Please open in Google Chrome or Microsoft Edge.", "error");
+                return;
+            }
+
+            if (serialPort) {
+                await disconnectDirectSerial();
+                return;
+            }
+
+            try {
+                serialPort = await navigator.serial.requestPort();
+                await serialPort.open({ baudRate: 9600 });
+
+                updateSerialStatusDisplay(true, "RFID: Connected (USB)");
+                showMessage("✅ Connected directly to Arduino Serial Port! Tap your card to vote.", "success");
+                
+                readDirectSerialStream();
+            } catch (error) {
+                updateSerialStatusDisplay(false);
+                if (error.name === "SecurityError" || (error.message && error.message.includes("permissions policy"))) {
+                    console.warn("Direct serial blocked by iframe permissions policy. Showing guidance.");
+                    document.getElementById('iframe-policy-modal').classList.remove('hidden');
+                } else if (error.name !== "NotFoundError") {
+                    showMessage("Serial connection: " + error.message, "error");
+                    console.error("Serial error:", error);
+                }
+            }
+        }
+
+        // Auto-connect to local Node.js WebSocket bridge if available
+        function initBridgeWebSocket() {
+            try {
+                bridgeSocket = new WebSocket('ws://localhost:8080');
+                bridgeSocket.onopen = () => {
+                    console.log("Connected to local bridge.js WebSocket");
+                    updateSerialStatusDisplay(true, "RFID: Connected (Bridge)");
+                    showMessage("Connected to Arduino via local bridge!", "success");
+                };
+                bridgeSocket.onmessage = (event) => {
+                    try {
+                        const payload = JSON.parse(event.data);
+                        if (payload.cardUID) {
+                            const scannedUID = payload.cardUID.replace(/\s+/g, '').toUpperCase();
+                            handleRfidScan(scannedUID, payload.voterId);
+                        }
+                    } catch (e) {
+                        console.warn("Bridge payload parse error:", e);
+                    }
+                };
+                bridgeSocket.onclose = () => {
+                    if (!serialPort) updateSerialStatusDisplay(false);
+                    setTimeout(initBridgeWebSocket, 6000);
+                };
+                bridgeSocket.onerror = () => {
+                    if (!serialPort) updateSerialStatusDisplay(false);
+                };
+            } catch (e) {
+                console.warn("WebSocket bridge initialization error:", e);
+            }
+        }
+
+        window.simulateHardwareTap = (uid) => {
+            console.log("Simulating hardware tap for UID:", uid);
+            handleRfidScan(uid);
+        };
+
+        async function disconnectDirectSerial() {
+            try {
+                isReadingSerial = false;
+                if (serialReader) {
+                    await serialReader.cancel();
+                    serialReader = null;
+                }
+                if (serialPort) {
+                    await serialPort.close();
+                    serialPort = null;
+                }
+                updateSerialStatusDisplay(false);
+                showMessage("Serial Port disconnected.", "warning");
+            } catch (err) {
+                console.error("Error during disconnect:", err);
+            }
+        }
+
+        async function readDirectSerialStream() {
+            isReadingSerial = true;
+            const textDecoder = new TextDecoderStream();
+            serialPort.readable.pipeTo(textDecoder.writable);
+            const reader = textDecoder.readable.getReader();
+            serialReader = reader;
+
+            let buffer = "";
+
+            try {
+                while (isReadingSerial) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+
+                    if (value) {
+                        buffer += value;
+                        const lines = buffer.split("\n");
+                        buffer = lines.pop(); // Keep unfinished tail line
+
+                        for (const rawLine of lines) {
+                            const trimmed = rawLine.trim();
+                            if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                                try {
+                                    const payload = JSON.parse(trimmed);
+                                    if (payload.cardUID) {
+                                        const scannedUID = payload.cardUID.replace(/\s+/g, '').toUpperCase();
+                                        console.log("📥 Direct Serial Scan:", scannedUID, payload);
+                                        handleRfidScan(scannedUID, payload.voterId);
+                                    }
+                                } catch (parseErr) {
+                                    console.warn("JSON parse error from serial:", parseErr);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (err) {
+                console.error("Serial stream read terminated:", err);
+            } finally {
+                if (reader) {
+                    reader.releaseLock();
+                }
+                updateSerialStatusDisplay(false);
+            }
+        }
+
+        function updateSerialStatusDisplay(isConnected, label = 'RFID: Connected (USB)') {
+            const statusEl = document.getElementById('rfid-status-display');
+            const btnEl = document.getElementById('serial-connect-btn');
+
+            if (isConnected) {
+                if (statusEl) {
+                    statusEl.className = 'text-green-400 font-semibold';
+                    statusEl.textContent = label;
+                }
+                if (btnEl) {
+                    btnEl.className = 'p-1 px-2.5 text-xs bg-red-700 hover:bg-red-600 text-white font-medium rounded-md transition duration-150 shadow';
+                    btnEl.textContent = 'Disconnect USB';
+                }
+            } else {
+                if (statusEl) {
+                    statusEl.className = 'text-yellow-400 font-semibold';
+                    statusEl.textContent = 'RFID: Disconnected';
+                }
+                if (btnEl) {
+                    btnEl.className = 'p-1 px-2.5 text-xs bg-teal-600 hover:bg-teal-500 text-white font-medium rounded-md transition duration-150 shadow';
+                    btnEl.textContent = '🔌 Connect Serial (USB)';
+                }
+            }
+        }
+
+        // Initialize bridge socket listener on document load
+        setTimeout(initBridgeWebSocket, 1000);
+
+        if ("serial" in navigator) {
+            navigator.serial.addEventListener('disconnect', () => {
+                console.warn("Arduino unplugged from USB port.");
+                disconnectDirectSerial();
+            });
+        }
+
+        // Direct login when physical card is tapped on RC522
+        async function handleRfidScan(scannedUID, payloadVoterId) {
+            showMessage(`💳 Smart Card Detected! UID: ${scannedUID}`, 'success');
+
+            if (!electionStatus.isOpen) {
+                showMessage("Voting is currently suspended by Administrator. Card tap ignored.", 'error');
+                return;
+            }
+
+            let matchedVoterId = payloadVoterId || window.rfidToVoter[scannedUID];
+
+            if (!matchedVoterId) {
+                if (window.mockVoters[scannedUID]) {
+                    matchedVoterId = scannedUID;
+                } else {
+                    showMessage(`Unregistered Card (UID: ${scannedUID}). Please use a registered voter card.`, 'error');
+                    return;
+                }
+            }
+
+            if (!window.ethereumAddress) {
+                window.ethereumAddress = window.hardcodedVoterAddress;
+                const metamaskStatus = document.getElementById('metamask-status-display');
+                if (metamaskStatus) {
+                    metamaskStatus.classList.remove('text-red-400');
+                    metamaskStatus.classList.add('text-yellow-400');
+                    metamaskStatus.textContent = `Wallet: ${window.ethereumAddress.substring(0, 6)}...${window.ethereumAddress.slice(-4)} (Auto-Set)`;
+                }
+            }
+
+            const hasVoted = await window.checkIfVoterHasVoted(matchedVoterId);
+            if (hasVoted) {
+                showMessage(`Card Verified (${matchedVoterId}), but this voter has ALREADY cast a vote! One person, one vote.`, 'error');
+                return;
+            }
+
+            verifiedVoterId = matchedVoterId;
+            showMessage(`Welcome ${matchedVoterId}! Smart Card authenticated. Triggering Windows Hello Fingerprint...`, 'success');
+            
+            changeState('biometric');
+        }
+
+        window.sendHardwareCommand = async (command) => {
+            if (serialPort && serialPort.writable) {
+                try {
+                    const encoder = new TextEncoder();
+                    const writer = serialPort.writable.getWriter();
+                    await writer.write(encoder.encode(command + '\n'));
+                    writer.releaseLock();
+                    console.log("⚡ Sent command via USB Serial:", command);
+                } catch (err) {
+                    console.error("Error writing to Serial Port:", err);
+                }
+            }
+        };
+
+        // --- Utility Functions ---
+        const showMessage = (message, type = 'success') => {
+            const box = document.getElementById('message-box');
+            if (!box) return;
+            box.textContent = message;
+
+            box.classList.remove('opacity-0', 'bg-green-600', 'bg-red-600', 'bg-yellow-600');
+            box.classList.add('opacity-100', type === 'success' ? 'bg-green-600' : type === 'error' ? 'bg-red-600' : 'bg-yellow-600');
+            box.classList.remove('pointer-events-none');
+
+            setTimeout(() => {
+                box.classList.remove('opacity-100');
+                box.classList.add('opacity-0', 'pointer-events-none');
+            }, 5000);
+        };
+
+        const updateElectionStatus = async (status) => {
+            const wasOpen = electionStatus.isOpen;
+            electionStatus = status;
+            console.log("Election Status Updated:", electionStatus);
+
+            if (wasOpen && !electionStatus.isOpen) {
+                showMessage("Election closed by Admin. Fetching final, immutable results...", 'success');
+                await window.fetchCurrentResults();
+            }
+
+            if (['dashboard', 'voting', 'login', 'biometric', 'adminPanel'].includes(currentState)) {
+                window.changeState(currentState); 
+            }
+        };
+
+        // --- Stage Render Functions ---
+        const renderLogin = () => {
+            const electionStateMessage = electionStatus.isOpen 
+                ? '<span class="text-green-400">OPEN</span> for voting.' 
+                : '<span class="text-red-400 font-bold">CLOSED</span>. Voting is currently suspended.';
+
+            const voterListKeys = Object.keys(window.mockVoters).join(', ');
+            document.getElementById('app-container').innerHTML = `
+                <div class="max-w-md mx-auto p-4">
+                    <h2 class="text-2xl font-semibold mb-6 text-center text-gray-200">Voter Verification (Step 1 of 3)</h2>
+                    
+                    <div class="p-3 mb-6 ${electionStatus.isOpen ? 'bg-teal-900 text-teal-300' : 'bg-red-900 text-red-300'} rounded-lg text-sm">
+                        🗳️ **ELECTION STATUS:** ${electionStateMessage}
+                        <br>🚨 **BLOCKCHAIN REQUIRED:** You must connect your wallet via MetaMask or the Manual Bypass.
+                        <br>Tap your registered Smart Card or enter credentials manually below.
+                    </div>
+
+                    ${electionStatus.isOpen ? `
+                    <form id="login-form" class="space-y-4">
+                        <div>
+                            <label for="voter-id" class="block text-sm font-medium text-gray-400 mb-1">Voter ID (Address/ID)</label>
+                            <input type="text" id="voter-id" value="krishna12" placeholder="Enter Voter ID (e.g., krishna12)" class="w-full p-3 rounded-lg bg-gray-700 border border-gray-600 focus:ring-teal-500 focus:border-teal-500 text-white" required>
+                        </div>
+                        <div>
+                            <label for="pin" class="block text-sm font-medium text-gray-400 mb-1">PIN</label>
+                            <input type="password" id="pin" value="1111" placeholder="Enter PIN (e.g., 1111)" class="w-full p-3 rounded-lg bg-gray-700 border border-gray-600 focus:ring-teal-500 focus:border-teal-500 text-white" required>
+                        </div>
+                        <button type="submit" class="w-full p-3 bg-teal-600 hover:bg-teal-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg">Verify Credentials</button>
+                    </form>
+                    <p class="mt-4 text-xs text-gray-500 text-center">Available IDs: ${voterListKeys}</p>
+                    ` : `
+                    <p class="text-center text-xl text-red-400 font-semibold mt-10">Voting is suspended by the Administrator.</p>
+                    `}
+                </div>
+            `;
+            if (electionStatus.isOpen) {
+                 document.getElementById('login-form').addEventListener('submit', handleLogin);
+            }
+        };
+
+        const renderAdminLogin = () => {
+            document.getElementById('app-container').innerHTML = `
+                <div class="max-w-md mx-auto p-4">
+                    <h2 class="text-2xl font-semibold mb-6 text-center text-red-400">ADMIN ACCESS</h2>
+                    <p class="text-center text-gray-400 mb-6">Enter administrator credentials to manage election data.</p>
+                    <form id="admin-login-form" class="space-y-4">
+                        <div>
+                            <label for="admin-id" class="block text-sm font-medium text-gray-400 mb-1">Admin ID</label>
+                            <input type="text" id="admin-id" value="admin_master" class="w-full p-3 rounded-lg bg-gray-700 border border-gray-600 focus:ring-red-500 focus:border-red-500 text-white" required>
+                        </div>
+                        <div>
+                            <label for="admin-pin" class="block text-sm font-medium text-gray-400 mb-1">PIN</label>
+                            <input type="password" id="admin-pin" value="0000" class="w-full p-3 rounded-lg bg-gray-700 border border-gray-600 focus:ring-red-500 focus:border-red-500 text-white" required>
+                        </div>
+                        <button type="submit" class="w-full p-3 bg-red-600 hover:bg-red-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg">Login as Admin</button>
+                    </form>
+                    <div class="mt-4 text-center">
+                        <button onclick="changeState('login');" class="text-gray-500 hover:text-gray-300 text-sm">Back to Voter Login</button>
+                    </div>
+                </div>
+            `;
+            document.getElementById('admin-login-form').addEventListener('submit', handleAdminLogin);
+        };
+        
+        const renderAdminPanel = async () => {
+            if (electionStatus.isOpen) {
+                await window.fetchCurrentResults(); 
+            }
+            
+            const history = await window.loadPreviousResults();
+            const currentTotalVotes = Object.values(voteResults).reduce((sum, votes) => sum + votes, 0);
+
+            const statusText = electionStatus.isOpen 
+                ? '<span class="text-green-400 font-bold">ELECTION IS OPEN (Voting Active, Results Hidden)</span>' 
+                : '<span class="text-red-400 font-bold">ELECTION IS CLOSED (Voting Suspended, Results Public)</span>';
+            
+            const toggleButtonText = electionStatus.isOpen ? 'CLOSE Election (Make Results Public)' : 'OPEN Election (Hide Results, Allow Voting)';
+            const toggleButtonColor = electionStatus.isOpen ? 'bg-yellow-700 hover:bg-yellow-600' : 'bg-green-700 hover:bg-green-600';
+            const toggleFunctionCall = `window.toggleElectionStatus(${!electionStatus.isOpen})`;
+
+            const historyHtml = history.slice(0, 5).map((session, index) => {
+                const date = new Date(session.timestamp).toLocaleString();
+                const candidateSummary = session.candidates.map(c => 
+                    `<span class="text-sm text-gray-300">${c.name}: <span class="font-bold text-teal-400">${c.votes}</span></span>`
+                ).join(', ');
+                
+                return `
+                    <div class="p-3 bg-gray-800 rounded-lg border-l-4 border-purple-500">
+                        <p class="text-md font-semibold text-white">Session #${history.length - index} (${date})</p>
+                        <p class="text-sm text-gray-400">Total Votes: <span class="font-bold text-lg text-red-400">${session.totalVotes}</span></p>
+                        <p class="text-xs text-gray-500 mt-1 flex flex-wrap gap-x-3">${candidateSummary}</p>
+                    </div>
+                `;
+            }).join('');
+
+            const currentStatusCard = electionStatus.isOpen ? `
+                <div class="card p-6 rounded-xl space-y-4 mb-8">
+                    <h3 class="text-xl font-semibold text-white border-b border-gray-700 pb-2">Current Election Status</h3>
+                    <p class="text-2xl font-bold text-teal-400">Total Votes Cast (Live Tally): ${currentTotalVotes}</p>
+                    <p class="text-sm text-gray-400">Close the election to finalize results and lock voting.</p>
+                </div>
+            ` : `
+                <div class="card p-6 rounded-xl space-y-4 mb-8 border-4 border-red-500">
+                    <h3 class="text-xl font-semibold text-red-400 border-b border-gray-700 pb-2">ELECTION FINALIZED</h3>
+                    <p class="text-3xl font-bold text-yellow-400">Final Vote Count: ${currentTotalVotes}</p>
+                    <p class="text-sm text-gray-400">The results are now public on the dashboard. Proceed to archive and reset below.</p>
+                </div>
+            `;
+            
+            const actionButton = electionStatus.isOpen ? '' : `
+                <div class="card p-6 rounded-xl space-y-4 mt-8">
+                    <h3 class="text-xl font-semibold text-white">Election Finalization & Reset</h3>
+                    <p class="text-sm text-gray-400">This will archive the current **final ledger** (results), wipe all voter history, and start a completely new election (status set to OPEN).</p>
+                    
+                    <button id="reset-button" onclick="archiveAndStartNewElection()" class="w-full p-3 bg-red-700 hover:bg-red-600 text-white font-bold rounded-lg transition duration-150 shadow-lg">
+                        <span class="text-2xl">💾 ARCHIVE & START NEW ELECTION</span>
+                    </button>
+                </div>
+            `;
+
+            document.getElementById('app-container').innerHTML = `
+                <div class="max-w-xl mx-auto p-4 text-center">
+                    <h2 class="text-3xl font-bold mb-6 text-red-500">ADMINISTRATOR PANEL</h2>
+                    <p class="text-lg text-gray-400 mb-8">Access granted. Use controls carefully.</p>
+                    
+                    <!-- Election Status Control -->
+                    <div class="card p-6 rounded-xl space-y-4 mb-8">
+                        <h3 class="text-xl font-semibold text-white border-b border-gray-700 pb-2">Election Status Control</h3>
+                        <p class="text-lg">${statusText}</p>
+                        
+                        <button onclick="${toggleFunctionCall}" class="w-full p-3 ${toggleButtonColor} text-white font-bold rounded-lg transition duration-150 shadow-lg">
+                            ${toggleButtonText}
+                        </button>
+                    </div>
+
+                    ${currentStatusCard}
+                    ${actionButton}
+                    
+                    <!-- Reference Data Access -->
+                    <div class="card p-6 rounded-xl space-y-4 mt-8">
+                        <h3 class="text-xl font-semibold text-white border-b border-gray-700 pb-2">Reference Data Access</h3>
+                        <div class="flex flex-col sm:flex-row gap-4">
+                            <button onclick="changeState('voterList');" class="w-full p-3 bg-gray-600 hover:bg-gray-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg">
+                                View Registered Voter List
+                            </button>
+                            <button onclick="changeState('candidateList');" class="w-full p-3 bg-gray-600 hover:bg-gray-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg">
+                                View Candidate List
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Previous Election History -->
+                    <div class="card p-6 rounded-xl space-y-4 mt-8">
+                        <h3 class="text-xl font-semibold text-white border-b border-gray-700 pb-2">Previous Election History (Audit Log)</h3>
+                        ${history.length > 0 ? historyHtml : '<p class="text-gray-500">No previous election records found.</p>'}
+                    </div>
+
+                    <button onclick="changeState('dashboard');" class="mt-8 p-3 bg-gray-600 hover:bg-gray-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg">
+                        View Dashboard
+                    </button>
+                </div>
+            `;
+        };
+
+        // =========================================================================
+        // REAL WINDOWS HELLO FINGERPRINT (WEBAUTHN) IMPLEMENTATION
+        // =========================================================================
+        window.triggerWindowsHelloBiometric = async () => {
+            const icon = document.getElementById('biometric-icon');
+            const status = document.getElementById('scan-status');
+            const verifyBtn = document.getElementById('verify-btn');
+            const promptBtn = document.getElementById('windows-hello-btn');
+
+            // 1. Verify Secure Context (HTTPS or localhost)
+            const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            const isSecure = window.isSecureContext || isLocalhost;
+
+            if (!isSecure || window.location.protocol === 'file:') {
+                console.warn("Insecure Origin for WebAuthn:", window.location.origin);
+                if (status) {
+                    status.innerHTML = `
+                        <span class="text-yellow-400 font-semibold">⚠️ Windows Hello requires serving via localhost or HTTPS.</span><br>
+                        <span class="text-xs text-gray-300">Run a local server (e.g. <code>npx serve</code> or VS Code Live Server) and open <b>http://localhost:3000</b>. Press 'F' to bypass for now.</span>
+                    `;
+                }
+                showMessage("Windows Hello requires http://localhost or HTTPS. Serve via local server or press 'F' to bypass.", 'warning');
+                if (promptBtn) {
+                    promptBtn.disabled = false;
+                    promptBtn.innerHTML = "<span>🖐️</span> Retry Windows Hello";
+                }
+                return;
+            }
+
+            if (status) status.textContent = "Touch your Windows Hello fingerprint reader now...";
+            if (promptBtn) {
+                promptBtn.disabled = true;
+                promptBtn.textContent = "🖐️ Awaiting Windows Hello Touch...";
+            }
+
+            if (!window.PublicKeyCredential) {
+                showMessage("WebAuthn / Windows Hello is not supported in this browser. Please use the developer bypass ('F' key).", 'warning');
+                if (status) status.textContent = "Windows Hello not supported. Press 'F' to bypass.";
+                if (promptBtn) {
+                    promptBtn.disabled = false;
+                    promptBtn.textContent = "🖐️ Scan with Windows Hello";
+                }
+                return;
+            }
+
+            try {
+                const challenge = new Uint8Array(32);
+                window.crypto.getRandomValues(challenge);
+                const userId = new TextEncoder().encode(verifiedVoterId || "voter_user");
+
+                const rpConfig = { name: "VISHVAS E-Voting Protocol" };
+                const hostname = window.location.hostname;
+                const isIpAddress = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname);
+
+                // WebAuthn specification strictly forbids IP addresses in rp.id; only specify for domain names or localhost
+                if (hostname && !isIpAddress && hostname !== "") {
+                    rpConfig.id = hostname;
+                }
+
+                const options = {
+                    publicKey: {
+                        challenge: challenge,
+                        rp: rpConfig,
+                        user: {
+                            id: userId,
+                            name: verifiedVoterId || "voter",
+                            displayName: `Voter: ${verifiedVoterId || "Voter"}`
+                        },
+                        pubKeyCredParams: [
+                            { alg: -7, type: "public-key" },  // ES256
+                            { alg: -257, type: "public-key" } // RS256
+                        ],
+                        authenticatorSelection: {
+                            authenticatorAttachment: "platform", // Enforces built-in platform biometric (Windows Hello)
+                            userVerification: "required"
+                        },
+                        timeout: 60000
+                    }
+                };
+
+                // Invokes the native Windows Hello fingerprint prompt
+                const credential = await navigator.credentials.create(options);
+
+                if (credential) {
+                    console.log("✅ Windows Hello fingerprint verified successfully:", credential);
+                    simulateBiometricSuccess("Windows Hello Biometric Verified!");
+                }
+            } catch (err) {
+                console.warn("Windows Hello scan cancelled or error:", err);
+                if (promptBtn) {
+                    promptBtn.disabled = false;
+                    promptBtn.textContent = "🖐️ Scan with Windows Hello (Try Again)";
+                }
+                if (err.name === "NotAllowedError") {
+                    if (status) status.textContent = "Windows Hello prompt cancelled. Click 'Scan with Windows Hello' or press 'F' to bypass.";
+                    showMessage("Fingerprint prompt was closed or cancelled. Click below to retry.", 'warning');
+                } else if (err.message && err.message.includes("origins")) {
+                    if (status) {
+                        status.innerHTML = `
+                            <span class="text-red-400 font-semibold">Origin Error:</span> Open site through <b>http://localhost</b> (not file:// or raw IP).<br>
+                            <span class="text-xs text-gray-400">Press 'F' key to proceed immediately in this preview.</span>
+                        `;
+                    }
+                    showMessage("Serve site via http://localhost for physical Windows Hello sensor.", 'error');
+                } else {
+                    if (status) status.textContent = `Sensor notice: ${err.message}. Click button or press 'F' to bypass.`;
+                    showMessage(`Biometric Notice: ${err.message}`, 'error');
+                }
+            }
+        };
+
+        const renderBiometric = () => {
+            const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            const isSecure = window.isSecureContext || isLocalhost;
+
+            document.getElementById('app-container').innerHTML = `
+                <div class="max-w-md mx-auto p-4">
+                    <h2 class="text-2xl font-semibold mb-6 text-center text-gray-200">Voter Verification (Step 2 of 3)</h2>
+                    <p class="text-center text-lg mb-4 text-gray-400">Authenticated Cardholder: <span class="font-bold text-teal-400">${verifiedVoterId}</span></p>
+
+                    <div class="bg-gray-800/80 p-3 rounded-lg border ${isSecure ? 'border-teal-500/30 text-teal-300' : 'border-yellow-500/40 text-yellow-300'} text-xs text-center mb-6">
+                        ${isSecure ? 
+                            `🔐 <strong>Hardware Match-on-Card Simulation:</strong> Smart Card UID verified. Touch your <strong>Windows Hello fingerprint reader</strong> to complete biometric authorization.` :
+                            `⚠️ <strong>Localhost Server Required:</strong> Windows Hello requires <code>http://localhost</code>. Serve with VS Code Live Server or <code>python -m http.server</code> to scan your physical finger, or press <strong>'F'</strong> key to bypass.`
+                        }
+                    </div>
+
+                    <div class="flex flex-col items-center space-y-6">
+                        <div id="biometric-icon" class="biometric-scanner flex items-center justify-center transition duration-500" onclick="triggerWindowsHelloBiometric()" title="Click to trigger Windows Hello Fingerprint">
+                            <!-- Fingerprint Icon SVG -->
+                            <svg class="w-20 h-20 text-white" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M12 17c-2.76 0-5-2.24-5-5V7h10v5c0 2.76-2.24 5-5 5zm0-10c-1.66 0-3 1.34-3 3v2c0 1.66 1.34 3 3 3s3-1.34 3-3v-2c0-1.66-1.34-3-3-3z"/>
+                                <path d="M16 11c0-2.21 1.79-4 4-4s4 1.79 4 4v2c0 2.21-1.79 4-4 4s-4-1.79-4-4z"/>
+                                <path d="M8 11c0-2.21-1.79-4-4-4S0 8.79 0 11v2c0 2.21 1.79 4 4 4s4-1.79 4-4z"/>
+                            </svg>
+                        </div>
+                        
+                        <p id="scan-status" class="text-gray-300 text-sm text-center">Place finger on laptop reader, or click the button below to prompt Windows Hello.</p>
+                        
+                        <button id="windows-hello-btn" onclick="triggerWindowsHelloBiometric()" class="w-full p-3 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg flex items-center justify-center gap-2">
+                            <span>🖐️</span> Scan with Windows Hello
+                        </button>
+
+                        <button id="verify-btn" class="w-full p-3 bg-teal-600 hover:bg-teal-500 text-white font-semibold rounded-lg transition duration-150 shadow-lg opacity-50 cursor-not-allowed" disabled>
+                            Proceed to Voting Booth (Awaiting Scan)
+                        </button>
+
+                        <p class="text-xs text-gray-500 text-center">Developer bypass: Press 'F' key</p>
+                    </div>
+                </div>
+            `;
+
+            document.getElementById('biometric-icon').addEventListener('click', triggerWindowsHelloBiometric);
+            window.addEventListener('keydown', handleKeyBiometric);
+
+            // Automatically attempt Windows Hello prompt after entering stage (only on secure localhost/HTTPS)
+            if (isSecure && window.location.protocol !== 'file:') {
+                setTimeout(() => {
+                    triggerWindowsHelloBiometric();
+                }, 400);
+            }
+        };
+
+        const renderVotingBooth = () => {
+            window.removeEventListener('keydown', handleKeyBiometric);
+            
+            const displayAddress = window.ethereumAddress ? 
+                                    `${window.ethereumAddress.substring(0, 8)}...${window.ethereumAddress.slice(-4)}` : 
+                                    'Error: No Address Set';
+
+            document.getElementById('app-container').innerHTML = `
+                <div class="max-w-3xl mx-auto p-4">
+                    <h2 class="text-3xl font-bold text-center text-teal-400 mb-8">Official Voting Booth (Step 3 of 3)</h2>
+                    <p class="text-center text-gray-400 mb-8">Wallet: <span class="font-bold text-green-400">${displayAddress}</span>. Please cast your secure, blockchain vote.</p>
+
+                    <div id="candidate-list" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        ${window.candidates.map(c => `
+                            <div id="card-${c.id}" class="candidate-card card p-5 rounded-xl transition duration-300 hover:shadow-teal-500/50 hover:scale-[1.02] cursor-pointer" data-candidate-id="${c.id}" onclick="handleVote('${c.id}')">
+                                <div class="flex items-center space-x-4">
+                                    <div class="text-4xl w-12 h-12 flex items-center justify-center bg-gray-700 rounded-full">${c.logo}</div>
+                                    <div>
+                                        <h3 class="text-xl font-semibold text-white">${c.name}</h3>
+                                        <p class="text-sm text-gray-400">${c.party}</p>
+                                    </div>
+                                </div>
+                                <button class="mt-4 w-full p-2 bg-teal-700 hover:bg-teal-600 text-white font-medium rounded-lg">Vote Now</button>
+                            </div>
+                        `).join('')}
+                    </div>
+
+                    <p id="voting-status" class="mt-8 text-center text-lg font-medium text-gray-300">Awaiting your selection...</p>
+                </div>
+            `;
+        };
+        
+        const renderVoterList = () => {
+            if (resultsUnsubscribe) {
+                resultsUnsubscribe(); 
+                resultsUnsubscribe = null;
+            }
+            document.getElementById('app-container').innerHTML = `
+                <div class="p-4">
+                    <h2 class="text-3xl font-bold text-center text-gray-300 mb-6">Registered Voter List (Mock)</h2>
+                    <p class="text-center text-sm text-red-400 mb-6">Note: This list provides the ID/PIN for the *first* verification step only.</p>
+
+                    <div class="overflow-x-auto card p-4">
+                        <table class="min-w-full divide-y divide-gray-700">
+                            <thead class="bg-gray-700">
+                                <tr>
+                                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-300 uppercase tracking-wider rounded-tl-lg">Voter ID</th>
+                                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-300 uppercase tracking-wider rounded-tr-lg">PIN</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-800">
+                                ${Object.entries(window.mockVoters).map(([id, pin]) => `
+                                    <tr class="hover:bg-gray

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>VISHVAS | Smart Contract Test Console</title>
+  <script src="https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+  <style>
+    body{font-family:Arial,sans-serif;background:#0d1117;color:#e6edf3;max-width:850px;margin:35px auto;padding:0 18px}
+    section{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:18px;margin:16px 0}
+    input,button{padding:10px;margin:5px 4px 5px 0;border-radius:7px;border:1px solid #48515d;background:#0d1117;color:#e6edf3}
+    button{background:#0e7490;cursor:pointer;border:0}button:disabled{opacity:.5;cursor:not-allowed}
+    .muted{color:#9da7b3}.candidate{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #30363d;padding:10px 0}
+    #log{white-space:pre-wrap;overflow-wrap:anywhere;color:#9ee6b8}
+  </style>
+</head>
+<body>
+  <h1>VISHVAS — Smart Contract Test Console</h1>
+  <p class="muted">Local/testnet demonstration only. This page calls the Solidity contract; it is separate from the supplied Firebase/mock interface.</p>
+  <section>
+    <h2>1. Connect</h2>
+    <button id="connect">Connect MetaMask</button>
+    <p id="wallet" class="muted">Wallet: not connected</p>
+    <input id="contractAddress" placeholder="Paste deployed Voting contract address" style="width:min(95%,560px)">
+    <button id="load">Load contract</button>
+  </section>
+  <section>
+    <h2>2. Election status</h2>
+    <p id="state">Contract not loaded</p>
+    <button id="refresh">Refresh candidates/status</button>
+    <div id="candidates"></div>
+  </section>
+  <section>
+    <h2>3. Administrator controls</h2>
+    <p class="muted">Only the wallet that deployed the contract can use these controls. Register wallet addresses before starting.</p>
+    <input id="voterAddresses" placeholder="0xAddress1, 0xAddress2" style="width:min(95%,560px)">
+    <button id="register">Register wallet(s)</button><br>
+    <button id="start">Start election</button>
+    <button id="end">End election</button>
+  </section>
+  <section><h2>Activity</h2><div id="log">Connect MetaMask, deploy Voting.sol locally, then paste its address.</div></section>
+<script>
+const ABI = [
+ "function owner() view returns(address)",
+ "function electionState() view returns(uint8)",
+ "function getNumberOfCandidates() view returns(uint256)",
+ "function getCandidateDetails(uint256) view returns(uint256,string,uint256)",
+ "function voters(address) view returns(bool isRegistered,bool hasVoted)",
+ "function registerVoters(address[])", "function startElection()", "function endElection()", "function vote(uint256)"
+];
+let provider, signer, contract, account;
+const $ = id => document.getElementById(id);
+const say = msg => { $('log').textContent = msg; };
+const states = ['Pending','Started','Ended'];
+$('connect').onclick = async () => {
+  try { if(!window.ethereum) throw new Error('MetaMask not detected.'); provider = new ethers.providers.Web3Provider(window.ethereum); await provider.send('eth_requestAccounts',[]); signer=provider.getSigner(); account=await signer.getAddress(); $('wallet').textContent='Wallet: '+account; say('Wallet connected.'); }
+  catch(e){say(e.message);}
+};
+$('load').onclick = async () => {
+  try { if(!signer) throw new Error('Connect MetaMask first.'); const addr=$('contractAddress').value.trim(); if(!ethers.utils.isAddress(addr)) throw new Error('Enter a valid contract address.'); contract=new ethers.Contract(addr,ABI,signer); await refresh(); say('Contract loaded at '+addr); }
+  catch(e){say(e.message);}
+};
+async function refresh(){
+  if(!contract) throw new Error('Load the contract first.');
+  const s=Number(await contract.electionState()); $('state').textContent='Election state: '+states[s];
+  const n=Number(await contract.getNumberOfCandidates()); const root=$('candidates'); root.innerHTML='';
+  for(let i=0;i<n;i++) { const c=await contract.getCandidateDetails(i); const row=document.createElement('div'); row.className='candidate';
+    const label=document.createElement('span'); label.textContent=`${i}: ${c[1]} — ${c[2].toString()} votes`;
+    const btn=document.createElement('button'); btn.textContent='Vote'; btn.disabled=s!==1; btn.onclick=()=>castVote(i);
+    row.append(label,btn); root.append(row);
+  }
+}
+$('refresh').onclick=async()=>{try{await refresh();say('Updated from blockchain.')}catch(e){say(e.message)}};
+async function tx(promise,label){say(label+' — waiting for wallet confirmation...');const t=await promise;await t.wait();say(label+' confirmed.');await refresh();}
+async function castVote(id){try{const v=await contract.voters(account);if(!v.isRegistered)throw new Error('Connected wallet is not registered by the administrator.');if(v.hasVoted)throw new Error('This wallet has already voted.');await tx(contract.vote(id),'Vote transaction');}catch(e){say(e.data?.message||e.message)}}
+$('register').onclick=async()=>{try{const owner=await contract.owner();if(owner.toLowerCase()!==account.toLowerCase())throw new Error('Only the deployer/admin wallet can register voters.');const list=$('voterAddresses').value.split(',').map(x=>x.trim()).filter(Boolean);if(!list.length||list.some(x=>!ethers.utils.isAddress(x)))throw new Error('Enter one or more valid comma-separated wallet addresses.');await tx(contract.registerVoters(list),'Register voters');}catch(e){say(e.data?.message||e.message)}};
+$('start').onclick=async()=>{try{await tx(contract.startElection(),'Start election')}catch(e){say(e.data?.message||e.message)}};
+$('end').onclick=async()=>{try{await tx(contract.endElection(),'End election')}catch(e){say(e.data?.message||e.message)}};
+</script>
+</body></html>
